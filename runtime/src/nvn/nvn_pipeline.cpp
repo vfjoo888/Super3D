@@ -532,17 +532,21 @@ const ProgramLayout& program_layout(const std::vector<const ShaderInfo*>& stages
             vb.stageFlags |= stage_bit(s->stage);
         }
     ProgramLayout pl;
-    // On by default everywhere except macOS/MoltenVK (NX_DYNAMIC_UBO=0/1 overrides): on the Mac (MoltenVK) every
-    // frame came out black and the GPU hung a few thousand frames in (2026-10-01), cause not found yet.
+    // On by default everywhere except macOS/MoltenVK and Intel GPUs (NX_DYNAMIC_UBO=0/1 overrides): on the Mac
+    // (MoltenVK) every frame came out black and the GPU hung a few thousand frames in (2026-10-01), and on Intel
+    // GPUs (e.g. Iris Xe) dynamic UBOs with pipelined submits cause frame-skipping (jumping back and forth between
+    // current and previous frames).
     static const uint32_t max_dynamic = [] {
         const char* e = std::getenv("NX_DYNAMIC_UBO");
-#if !defined(__APPLE__)
         if (e && e[0] == '0') return 0u;
-#else
-        if (!e || e[0] != '1') return 0u;
-#endif
         VkPhysicalDeviceProperties p{};
         p_vkGetPhysicalDeviceProperties(vk_physical(), &p);
+        const bool explicit_on = e && e[0] == '1';
+#if defined(__APPLE__)
+        if (!explicit_on) return 0u;
+#elif !defined(__ANDROID__)
+        if (!explicit_on && p.vendorID == 0x8086) return 0u;
+#endif
         log("nvn/vk: uniform buffers bound with dynamic offsets (up to %u per layout)",
             p.limits.maxDescriptorSetUniformBuffersDynamic);
         return p.limits.maxDescriptorSetUniformBuffersDynamic;
