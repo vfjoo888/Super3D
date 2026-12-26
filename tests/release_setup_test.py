@@ -23,9 +23,8 @@ class ReleaseSetup(unittest.TestCase):
         args = [arg.replace("{install}", str(root)).replace("{input:game}", str(dump))
                 for arg in prepare["args"]]
         self.assertEqual(cwd / args[1], root / "game-build/setup_game.py")
-        for flag, expected in [("--exefs", dump / "exefs"), ("--romfs", dump / "romfs"),
-                               ("--data-root", root / "data")]:
-            self.assertEqual(PureWindowsPath(args[args.index(flag) + 1]), expected)
+        self.assertIn(f"--game={dump}", args)
+        self.assertEqual(PureWindowsPath(args[args.index("--data-root") + 1]), root / "data")
 
 
     def test_missing_dependency(self):

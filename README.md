@@ -95,7 +95,7 @@ Windows and Linux builds select x86-64-v3 (AVX2) or x86-64-v2 (including SSE4.2 
 
 ## How to Install
 
-1. Download the latest release archive from **GitHub Releases** (e.g., `Super3D-v0.8.0-Windows-x64.zip` on Windows, or the Linux release) and extract it to a folder — or install Super3D directly via **RecompLauncher**.
+1. Download the latest release archive from **GitHub Releases** (e.g., `Super3D-v0.8.0-Windows-x64.zip` on Windows, or the Linux release) and extract it to a folder — or install Super3D directly via **RecompLauncher**, which also sets the game up from a `.nup` (one unencrypted file with your `ExeFS` and `RomFS` in it, made with the [NUP tool](https://github.com/a55uka/nup)).
 2. Launch `Super3D-launcher.exe` (Windows) or the Linux AppImage.
 3. Open the **Game files** tab and select your legal dump of *Super Mario 3D World + Bowser's Fury* (`v1.0.0` or `v1.2.2`, `ExeFS` + `RomFS`) so the launcher can extract and prepare the game data and shaders.
 4. Click **Play**.

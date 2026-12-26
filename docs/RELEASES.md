@@ -79,6 +79,6 @@ UTF-8 or UTF-16, has:
   runtime, are full of their authors' public addresses);
 - anything listed in `tools/privacy-extra.txt`, one string per line: put the packer's own names, mail and folders
   there. It is in `.gitignore`, so it is never committed;
-- a game file (`main`, `sdk`, NSO, NCA, NSP, XCI, the RomFS's archive types, `romfs/` or `exefs/` folders).
+- a game file (`main`, `sdk`, NSO, NCA, NSP, XCI, NUP, the RomFS's archive types, `romfs/` or `exefs/` folders).
 
 It also removes Python's bytecode caches first: a `.pyc` keeps the path it was compiled at.

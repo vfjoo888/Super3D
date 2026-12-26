@@ -3,7 +3,13 @@
 What SuperWonders Launcher's "Set up game files" runs, and what WonderBuilder's "Build game" did.
 
     setup_game.py setup --exefs <dir> --romfs <dir> [--data-root DIR] [--romfs-mode copy|link] [--jobs N]
+    setup_game.py setup --game <folder or .nup> [--data-root DIR] ...
     setup_game.py check --exefs <dir> --romfs <dir> [--data-root DIR]   exit 0: ready, 10: needs setup (says why)
+
+--game (RecompLauncher) takes the folder that holds exefs and romfs, or a .nup: one unencrypted file with both in it
+(tools/nup_reader.py), whose RomFS is unpacked where step 2 copies a folder's. It also keeps the ExeFS in
+<data root>/extract/exefs, so a later setup without --game, --exefs and --romfs (after an update of the program) works
+without the player's copy. "wrong-input game <why>" tells RecompLauncher that the file is not one the setup can use.
 
 Steps, each skipped when its inputs and tools haven't changed since it last finished (<data root>/setup-state.txt):
     1. analysis   ExeFS main and sdk as flat images (tools/nso2bin.py)        -> analysis/main.bin, sdk.bin
@@ -45,6 +51,8 @@ EXIT_NEEDS_SETUP = 10
 # (step, share of the progress bar)
 STEPS = (("analysis", 0.02), ("romfs", 0.13), ("shaders", 0.30), ("hdr", 0.01), ("font", 0.01), ("menu", 0.01),
          ("code", 0.52))
+EXEFS_FILES = ("main", "sdk", "main.npdm")  # what the setup reads of the ExeFS
+BUILD_SPACE = 2 << 30  # to leave free for the shaders and the build: with the RomFS, about the 5 GB of the README
 MENU_MOD = "recomp-menu"  # <data root>/mods/<this>: the name games/wonder/menu.cpp's docs (docs/MENU.md) use
 
 
@@ -73,6 +81,20 @@ def romfs_fingerprint(romfs):
             h.update(f"{os.path.relpath(p, romfs)}\0{s}\n".replace("\\", "/").encode())
             n, total = n + 1, total + s
     return h.hexdigest()[:32], n, total
+
+
+def package_fingerprint(files):
+    """romfs_fingerprint() of the RomFS in a .nup ({path: member}): the same as of its folder once unpacked."""
+    h = hashlib.sha256()
+    for name in sorted(files, key=lambda n: [(1, d) for d in n.split("/")[:-1]] + [(0, n.rsplit("/", 1)[-1])]):
+        h.update(f"{name}\0{files[name].size}\n".encode())
+    return h.hexdigest()[:32], len(files), sum(m.size for m in files.values())
+
+
+def refuse(why):
+    """The player's file is not one the setup can use: RecompLauncher shows why and asks for another."""
+    print(f"wrong-input game {why}", flush=True)
+    raise SystemExit(1)
 
 
 def system_font():
@@ -149,9 +171,18 @@ def harness_command():
 
 class Setup:
     def __init__(self, a):
-        self.exefs = os.path.abspath(a.exefs)
-        self.romfs = os.path.abspath(a.romfs)
         self.data = os.path.abspath(a.data_root or gamebuild.default_data_root())
+        self.kept_exefs = os.path.join(self.data, "extract", "exefs")
+        self.unpacked = os.path.join(self.data, "extract", "romfs")
+        self.game = getattr(a, "game", None)
+        self.keep = not a.exefs  # (--game, or a setup from what an earlier --game kept)
+        self.package = None  # the RomFS in the player's .nup: {path: nup_reader.Member}
+        if a.exefs:
+            self.exefs, self.romfs = os.path.abspath(a.exefs), os.path.abspath(a.romfs)
+        elif self.game and not os.path.isfile(self.game):
+            self.exefs, self.romfs = (os.path.join(os.path.abspath(self.game), d) for d in ("exefs", "romfs"))
+        else:
+            self.exefs, self.romfs = self.kept_exefs, self.unpacked
         self.state_path = os.path.join(self.data, "setup-state.txt")
         self.mode = getattr(a, "romfs_mode", "copy")
         self.jobs = getattr(a, "jobs", max(1, (os.cpu_count() or 2) - 1))
@@ -203,10 +234,78 @@ class Setup:
                 f"but RomFS is {rom['version_label']} (Product.{rom['product']})"
             )
 
+    # ---- --game: a .nup, and what a setup keeps for the next one ----
+    def open_nup(self):
+        """Checks the player's .nup and unpacks its ExeFS; step_romfs unpacks the RomFS."""
+        sys.path.insert(0, TOOLS)
+        import nup_reader
+        sys.path.pop(0)
+        try:
+            exefs, romfs, base = nup_reader.game(self.game, gamebuild.SM3DW_PROGRAM_ID if gamebuild.IS_SM3DW
+                                                 else gamebuild.WONDER_PROGRAM_ID)
+        except (nup_reader.NupError, OSError) as e:
+            print(f"note: {e}", flush=True)
+            refuse("This file can't be read as a .nup. Choose a .nup of the game, or the folder that holds its exefs "
+                   "and romfs.")
+        if not exefs and not romfs:
+            refuse("This .nup holds a different game.")
+        if not base:
+            refuse("This .nup holds only the game's update. Choose one that holds the game and the update together.")
+        if not all(n in exefs for n in EXEFS_FILES[:2]) or not all(
+                any(n.startswith(d) for n in romfs) for d in ("ShaderData/", "SystemData/")):
+            refuse("This .nup doesn't hold the whole game. Choose one made from both its exefs and its romfs.")
+        new = self.kept_exefs + ".new"
+        shutil.rmtree(new, ignore_errors=True)
+        try:
+            for name in EXEFS_FILES:
+                if name in exefs:
+                    exefs[name].write(os.path.join(new, name))
+        except nup_reader.NupError as e:
+            shutil.rmtree(new, ignore_errors=True)
+            print(f"note: {e}", flush=True)
+            refuse("This .nup is damaged. Copy it again, or make a new one.")
+        info = gamebuild.inspect_exefs(new)
+        if info["error"]:
+            shutil.rmtree(new, ignore_errors=True)
+            print(f"note: {info['error']}", flush=True)
+            refuse("This .nup holds a version of the game that Super3D doesn't know. It works with versions 1.0.0 and "
+                   "1.2.2.")
+        self.version = info["version"]
+        if self.version == "1.0.0":
+            print("note: this .nup holds version 1.0.0, without the update. That works too; for 1.2.2, choose a .nup "
+                  "that holds the game and the 1.2.2 update.", flush=True)
+        shutil.rmtree(self.kept_exefs, ignore_errors=True)
+        os.replace(new, self.kept_exefs)
+        self.package = romfs
+
+    def kept_id(self):
+        self.ids()
+        return self.exe_id + self.rom_id
+
+    def check_kept(self):
+        try:
+            if self.state().get("kept") == self.kept_id():
+                return
+        except OSError:
+            pass
+        raise SystemExit("error: the game files of the last setup are not all here any more. Choose your game again.")
+
+    def keep_files(self):
+        """The RomFS is in the data folder already (step 2): the ExeFS beside it, for a setup without the copy."""
+        if self.exefs != self.kept_exefs:
+            shutil.rmtree(self.kept_exefs, ignore_errors=True)
+            os.makedirs(self.kept_exefs)
+            for name in EXEFS_FILES:
+                if os.path.isfile(os.path.join(self.exefs, name)):
+                    shutil.copyfile(os.path.join(self.exefs, name), os.path.join(self.kept_exefs, name))
+        self.done("kept", self.kept_id())
+
     def ids(self):
         if not hasattr(self, "_ids"):
             exe_id = gamebuild.input_id(self.exefs)
-            rom_id, self.rom_files, self.rom_bytes = romfs_fingerprint(self.romfs)
+            rom_id, self.rom_files, self.rom_bytes = (package_fingerprint(self.package) if self.package
+                                                      else romfs_fingerprint(self.romfs))
+            self.exe_id, self.rom_id = exe_id, rom_id
             maxwell = sorted(glob.glob(os.path.join(glob.escape(TOOLS), "maxwell", "*.py")))
             harness = harness_command()
             font = system_font() or ""
@@ -237,6 +336,8 @@ class Setup:
     def done(self, step, sid):
         s = self.state()
         s[step] = sid
+        if sid is None:  # (to do again, however this setup ends)
+            del s[step]
         os.makedirs(self.data, exist_ok=True)
         tmp = self.state_path + ".tmp"
         with open(tmp, "w") as f:
@@ -256,6 +357,8 @@ class Setup:
                     out.append((step, why))
             elif s.get(step) != ids[step]:
                 out.append((step, f"{names[step]}: not set up yet" if step not in s else f"{names[step]}: changed"))
+            elif step == "romfs" and self.game and romfs_fingerprint(self.unpacked)[0] != ids[step]:
+                out.append((step, f"{names[step]}: not all there any more"))
         return out
 
     # ---- the steps ----
@@ -285,7 +388,9 @@ class Setup:
                       os.path.join(out, name + ".bin")], at, share, "Reading the game's executable")
 
     def step_romfs(self, at, share):
-        dest = os.path.join(self.data, "extract", "romfs")
+        dest = self.unpacked
+        if self.romfs == dest and not self.package:  # (what an earlier setup kept)
+            return
         path_file = os.path.join(self.data, "extract", "romfs_path.txt")
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         if os.path.isfile(path_file):
@@ -295,6 +400,9 @@ class Setup:
         elif os.path.isdir(dest) and self.state().get("romfs") and self.state().get("romfs") != self.ids()["romfs"]:
             # Switching RomFS versions/dumps: remove stale files from the previous copy.
             shutil.rmtree(dest, ignore_errors=True)
+        if self.package:
+            self.unpack_romfs(dest, at, share)
+            return
         if self.mode == "link":
             if os.path.isdir(dest):
                 shutil.rmtree(dest)
@@ -303,6 +411,8 @@ class Setup:
                     f.write(os.path.abspath(self.romfs) + "\n")
             say(at + share, "Linked the game's files")
             return
+        if self.game:
+            self.remove_others(dest, lambda name: os.path.isfile(os.path.join(self.romfs, name)))
         copied, last = 0, 0.0
         for base, dirs, files in os.walk(self.romfs):
             rel = os.path.relpath(base, self.romfs)
@@ -318,6 +428,48 @@ class Setup:
                     last = now
                     say(at + share * copied / max(1, self.rom_bytes),
                         f"Copying the game's files ({copied >> 20} of {self.rom_bytes >> 20} MB)")
+
+    @staticmethod
+    def remove_others(dest, wanted):
+        """What an interrupted setup or another version left in our copy of the RomFS."""
+        for base, _, files in os.walk(dest):
+            for f in files:
+                p = os.path.join(base, f)
+                if not wanted(os.path.relpath(p, dest).replace("\\", "/")):
+                    os.remove(p)
+
+    def unpack_romfs(self, dest, at, share):
+        """The RomFS of the player's .nup. An interrupted one goes on from the files that are whole."""
+        import nup_reader  # (open_nup found it)
+        self.done("romfs", None)
+        say(at, "Checking the free space")
+        self.remove_others(dest, self.package.__contains__)
+        todo = {n: m for n, m in self.package.items() if not m.is_at(os.path.join(dest, n))}
+        total = sum(m.size for m in todo.values())
+        free = shutil.disk_usage(os.path.dirname(dest)).free
+        if free < total + BUILD_SPACE:
+            raise SystemExit(f"error: not enough free space: the setup needs about {(total + BUILD_SPACE) / 1e9:.1f} GB "
+                             f"on this drive, and {free / 1e9:.1f} GB is free.")
+        done, last = 0, 0.0
+
+        def step(n):
+            nonlocal done, last
+            done += n
+            now = time.time()
+            if now - last > 0.25:
+                last = now
+                say(at + share * done / max(1, total),
+                    f"Unpacking version {self.version} ({done >> 20} of {total >> 20} MB)")
+        try:
+            for name, member in sorted(todo.items()):
+                member.write(os.path.join(dest, name), step)
+        except (nup_reader.NupError, OSError) as e:
+            shutil.rmtree(dest, ignore_errors=True)
+            print(f"note: {e}", flush=True)
+            if isinstance(e, nup_reader.NupError):
+                refuse("This .nup is damaged. Copy it again, or make a new one.")
+            raise SystemExit("error: the game's files couldn't be unpacked. Check that the drive has free space and that "
+                             "your .nup is still there.")
 
     def step_shaders(self, at, share):
         work = os.path.join(self.data, "shaders_extracted")
@@ -418,7 +570,12 @@ class Setup:
             raise SystemExit("error: building the game code failed")
 
     def setup(self):
-        self.check_inputs()
+        if self.game and os.path.isfile(self.game):
+            self.open_nup()
+        elif self.keep and not self.game:
+            self.check_kept()
+        else:
+            self.check_inputs()
         say(0.0, "Checking your game files")
         todo = dict(self.needed())
         t0, at = time.time(), 0.0
@@ -430,6 +587,8 @@ class Setup:
                     self.done(step, self.ids()[step])
             at += share
             say(at, "Set up" if at >= 1 else "Setting up")
+        if self.keep:
+            self.keep_files()
         if gamebuild.IS_SM3DW:
             try:
                 self.run([self.py, os.path.join(TOOLS, "super3d_uw_layouts.py"),
@@ -483,10 +642,11 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("setup", "check"):
         p = sub.add_parser(name)
-        p.add_argument("--exefs", required=True)
-        p.add_argument("--romfs", required=True)
+        p.add_argument("--exefs", required=name == "check")
+        p.add_argument("--romfs", required=name == "check")
         p.add_argument("--data-root")
         if name == "setup":
+            p.add_argument("--game", help="the folder that holds exefs and romfs, or a .nup (instead of both)")
             p.add_argument("--romfs-mode", choices=("copy", "link"), default="copy")
             p.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) - 1))
     repair = sub.add_parser("repair-compute", help="repair raw compute shaders without rebuilding the game")
@@ -501,6 +661,8 @@ def main():
             ap.error("Updated shader translator required")
         repair_shaders(a.data_root, harness, max(1, a.jobs))
         return 0
+    if a.cmd == "setup" and (bool(a.exefs) != bool(a.romfs) or a.game and a.exefs):
+        ap.error("pass --exefs and --romfs, or --game")
     s = Setup(a)
     if a.cmd == "setup":
         return s.setup()

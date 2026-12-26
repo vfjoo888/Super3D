@@ -159,6 +159,7 @@ def pack_kit(kit, a):
     copy(os.path.join(REPO, "tools", "nso2bin.py"), os.path.join(kit, "tools", "nso2bin.py"))
     copy(os.path.join(REPO, "tools", "fonts", "make_button_font.py"), os.path.join(kit, "tools", "fonts", "make_button_font.py"))
     copy(os.path.join(REPO, "tools", "wonder_menu_mod.py"), os.path.join(kit, "tools", "wonder_menu_mod.py"))
+    copy(os.path.join(REPO, "tools", "nup_reader.py"), os.path.join(kit, "tools", "nup_reader.py"))
     for f in ("wonder_uw_map_hud.py", "wonder_uw_screen_backgrounds.py", "wonder_uw_prepare.py", "renodx_wonder.py",
               "patch_super3d_uw.py", "super3d_uw_layouts.py"):
         p = os.path.join(REPO, "tools", f)
@@ -232,16 +233,15 @@ def recomplauncher_json(version):
     lib_name = f"{GAME.lower()}_game.dll" if WIN else f"lib{GAME.lower()}_game.so"
     if WIN:
         prepare_program = ["game-build/python/python.exe"]
-        prepare_args = ["-u", "{install}/game-build/setup_game.py", "setup", "--exefs", "{input:game}/exefs",
-                        "--romfs", "{input:game}/romfs", "--data-root", "{install}/data"]
+        prepare_args = ["-u", "{install}/game-build/setup_game.py", "setup", "--game={input:game}",
+                        "--data-root", "{install}/data"]
         start_program = [exe]
     else:
         appimage = f"{GAME}-v{version}-Linux-x64.AppImage"
         # RecompLauncher prefers the AppImage when present; an extracted tarball falls back
         # to the included setup runner and native executable.
         prepare_program = [appimage, "game-build/recomp-setup"]
-        prepare_args = ["--recomp-prepare", "--exefs", "{input:game}/exefs", "--romfs", "{input:game}/romfs",
-                        "--data-root", "{install}/data"]
+        prepare_args = ["--recomp-prepare", "--game={input:game}", "--data-root", "{install}/data"]
         start_program = [appimage, exe]
     return {
         "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
@@ -251,18 +251,21 @@ def recomplauncher_json(version):
         "inputs": [{
             "id": "game",
             "role": "game",
-            "formats": [{"type": "folder"}],
-            "label": "Your Super Mario 3D World + Bowser's Fury game files, extracted: a folder holding exefs and romfs.",
-            "check": {"file": "exefs/main"},
+            "formats": [{"type": "file", "extensions": ["nup"]}, {"type": "folder"}],
+            "label": "Your Super Mario 3D World + Bowser's Fury, version 1.0.0 or 1.2.2 (.nup, or a folder holding exefs "
+                     "and romfs)",
+            "help": "For 1.2.2, the .nup has to hold the game and the update together. The game files are unpacked into "
+                    "Super3D's folder and stay there: keep about 5 GB free.",
+            "check": {"file": "exefs/main", "ids": ["010028600EBDA000"]},
         }],
         "prepare": {
             "program": prepare_program,
             "args": prepare_args,
-            "done": f"{{install}}/data/game/{lib_name}",
+            "done": [f"{{install}}/data/game/{lib_name}"],
+            "keeps_copy": True,
             "label": "Builds the game code and the shaders from your game files (about 15 minutes, once)",
-            "timeout": 7200,
         },
-        "start": {"program": start_program, "args": ["--play"], "env": {"NX_DATA_ROOT": "{install}/data"}},
+        "start": {"program": start_program, "args": ["--play"], "opens": "game", "env": {"NX_DATA_ROOT": "{install}/data"}},
         "config": [{"id": "main", "format": "ini", "file": [{"path": "{install}/data/pc-settings.ini"}],
                     "new": {"vsync": "1", "frame_cap": "60", "upscaler": "1", "antialiasing": "0",
                             "anisotropy": "0", "aspect_ratio": "0", "mouse_camera": "0",
@@ -289,7 +292,8 @@ def recomplauncher_json(version):
              "choices": [{"label": f"{fps} FPS", "set": {"frame_cap": str(fps)}} for fps in (30, 60, 72, 80, 90, 120, 144, 240)],
              "defaults": {"frame_cap": "60"}},
             {"id": "upscaler", "label": "Upscaling", "choices": [
-                {"label": "Bilinear", "set": {"upscaler": "0"}}, {"label": "FSR 1", "set": {"upscaler": "1"}}],
+                {"label": "Bilinear", "set": {"upscaler": "0"}}, {"label": "FSR 1", "set": {"upscaler": "1"}},
+                {"label": "Mitchell-Netravali", "set": {"upscaler": "2"}}],
              "defaults": {"upscaler": "1"}},
             {"id": "antialiasing", "label": "Anti-aliasing", "choices": [
                 {"label": "Off", "set": {"antialiasing": "0"}},
@@ -385,12 +389,28 @@ def recomplauncher_json(version):
                          {"label": "On", "set": {"cheat_wiiu_green_stars": "1"}}],
              "defaults": {"cheat_wiiu_green_stars": "0"}},
         ],
-        "saves": ["{install}/data/user/save"],
-        "folders": {"logs": [{"path": "{install}/data"}], "mods": [{"path": "{install}/data/mods"}]},
+        "saves": ["{install}/data/user/save", "{install}/data/user/profiles", "{install}/data/user/profiles.txt"],
+        "folders": {"game": [{"path": "{install}/data/extract"}], "logs": [{"path": "{install}/data"}], "mods": [{"path": "{install}/data/mods"}]},
         "actions": [{"id": "open_logs", "label": "Open log folder", "open": "logs"},
                     {"id": "open_mods", "label": "Open mods folder", "open": "mods"}],
         "looks": {"allowed": True, "graphics": "vulkan"},
-        "system": {"windows": {"version": "10", "graphics": {"vulkan": "1.2"}}},
+        "system": {
+            "windows": {"version": "10", "graphics": {"vulkan": "1.3"}},
+            "linux": {"glibc": "2.35", "graphics": {"vulkan": "1.3"}},
+            "minimum": {
+                "cpu": "Modern 4+ core x86-64 CPU with SSE4.2 (e.g., Intel Core i5-8400 / AMD Ryzen 5 2600 or newer — single-thread performance matters most)",
+                "gpu": "Vulkan 1.3 GPU with 2–4 GB VRAM (e.g., NVIDIA GTX 950/1050+, AMD RX 460/560+, or Intel Iris Xe / Arc). On 2–4 GB VRAM GPUs, enable Low VRAM profile in Settings → System",
+                "ram": "8 GB",
+                "storage": "~5 GB free space for extracted game files and shader/pipeline cache",
+            },
+            "recommended": {
+                "cpu": "AMD Ryzen 5 5600 / Intel Core i5-12400 or better (single-thread speed is the main bottleneck for 120–240 FPS)",
+                "gpu": "NVIDIA RTX 2060 / AMD RX 6600 or better (6+ GB VRAM)",
+                "ram": "16 GB+",
+            },
+            "notes": "These specs are approximate estimates based on how the runtime behaves — only an RTX 5060 Ti has been extensively tested so far.",
+        },
+        "handles_discord_presence": True,
         "exit_codes": {"0": "ok", "1": "Super3D stopped with an error: its log is data/nx.log"},
     }
 
@@ -409,7 +429,7 @@ def drop_caches(folder):
 # Files that may say "OneDrive" (Windows' own known-folder names, FOLDERID_OneDrive / SkyDrive): the toolchain's
 # Windows headers and import libraries, nothing else.
 ONEDRIVE_OK = re.compile(r"(^|.*/)game-build/toolchain/.*\.(h|a|def)$", re.I)
-GAME_FILE = re.compile(r"(^|/)(main|sdk|main\.npdm|rtld)$|\.(nso|nro|nca|nsp|xci|npdm|sarc|szs|bfres|bntx|zs|byml|msbt|blarc)$|"
+GAME_FILE = re.compile(r"(^|/)(main|sdk|main\.npdm|rtld)$|\.(nso|nro|nca|nsp|xci|nup|npdm|sarc|szs|bfres|bntx|zs|byml|msbt|blarc)$|"
                        r"(^|/)(romfs|exefs)(/|$)", re.I)
 
 
