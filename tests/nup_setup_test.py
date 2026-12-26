@@ -5,6 +5,7 @@ The packages are made here from made-up bytes; only the build IDs are the ones t
 import hashlib
 import io
 import os
+import shutil
 import struct
 import sys
 import tempfile
@@ -176,6 +177,38 @@ class NupSetup(unittest.TestCase):
             self.assertNotIn("analysis", self.ran)
         (self.data / "extract" / "romfs" / "top.bin").unlink()
         self.assertIn("Choose your game again", str(self.setup_with()[0]))
+
+    def test_deleted_files_come_back(self):
+        trees = {"exefs": exefs(V122), "romfs": ROMFS}
+        write_nup(self.nup, [(GAME, 0, 0, trees)])
+        write_folder(self.root / "dump", trees)
+        extract = self.data / "extract"
+        for game in (self.nup, self.root / "dump"):
+            for delete in ((extract / "romfs" / "top.bin").unlink, lambda: shutil.rmtree(extract)):
+                with self.subTest(game=game.name, delete=delete):
+                    self.assertEqual(self.setup_with(game)[0], 0)
+                    delete()
+                    self.assertIn("Choose your game again", str(self.setup_with()[0]))
+                    code, out = self.setup_with(game)
+                    self.assertEqual(code, 0, out)
+                    self.assertEqual(self.unpacked(), ROMFS)
+                    self.assertEqual(sorted(self.unpacked("exefs")), ["main", "main.npdm", "sdk"])
+                    self.assertNotIn("shaders", self.ran)
+                    self.assertEqual(self.setup_with()[0], 0)
+
+    def test_folder_after_a_killed_nup(self):
+        trees = {"exefs": exefs(V122), "romfs": ROMFS}
+        write_folder(self.root / "dump", trees)
+        left = self.data / "extract" / "romfs" / "ShaderData" / "a.szs.part"
+        left.parent.mkdir(parents=True)
+        left.write_bytes(b"half")
+        code, out = self.setup_with(self.root / "dump")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.unpacked(), ROMFS)
+        self.assertEqual(self.setup_with()[0], 0)
+        write_folder(self.root / "dump", {"romfs": {"mine.bin": b"the player's"}})
+        self.assertEqual(self.setup_with(self.root / "dump")[0], 0)
+        self.assertTrue((self.root / "dump/romfs/mine.bin").is_file())
 
     def test_nothing_kept(self):
         self.assertIn("Choose your game again", str(self.setup_with()[0]))

@@ -357,6 +357,8 @@ class Setup:
                     out.append((step, why))
             elif s.get(step) != ids[step]:
                 out.append((step, f"{names[step]}: not set up yet" if step not in s else f"{names[step]}: changed"))
+            elif step == "romfs" and self.game and romfs_fingerprint(self.unpacked)[0] != ids[step]:
+                out.append((step, f"{names[step]}: not all there any more"))
         return out
 
     # ---- the steps ----
@@ -409,6 +411,8 @@ class Setup:
                     f.write(os.path.abspath(self.romfs) + "\n")
             say(at + share, "Linked the game's files")
             return
+        if self.game:
+            self.remove_others(dest, lambda name: os.path.isfile(os.path.join(self.romfs, name)))
         copied, last = 0, 0.0
         for base, dirs, files in os.walk(self.romfs):
             rel = os.path.relpath(base, self.romfs)
@@ -425,16 +429,21 @@ class Setup:
                     say(at + share * copied / max(1, self.rom_bytes),
                         f"Copying the game's files ({copied >> 20} of {self.rom_bytes >> 20} MB)")
 
+    @staticmethod
+    def remove_others(dest, wanted):
+        """What an interrupted setup or another version left in our copy of the RomFS."""
+        for base, _, files in os.walk(dest):
+            for f in files:
+                p = os.path.join(base, f)
+                if not wanted(os.path.relpath(p, dest).replace("\\", "/")):
+                    os.remove(p)
+
     def unpack_romfs(self, dest, at, share):
         """The RomFS of the player's .nup. An interrupted one goes on from the files that are whole."""
         import nup_reader  # (open_nup found it)
         self.done("romfs", None)
         say(at, "Checking the free space")
-        for base, _, files in os.walk(dest):  # what an interrupted setup of another version left
-            for f in files:
-                p = os.path.join(base, f)
-                if os.path.relpath(p, dest).replace("\\", "/") not in self.package:
-                    os.remove(p)
+        self.remove_others(dest, self.package.__contains__)
         todo = {n: m for n, m in self.package.items() if not m.is_at(os.path.join(dest, n))}
         total = sum(m.size for m in todo.values())
         free = shutil.disk_usage(os.path.dirname(dest)).free
